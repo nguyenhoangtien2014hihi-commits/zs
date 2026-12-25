@@ -1,0 +1,414 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Quiz Solver</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: #0a0a0a;
+    color: #fff;
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+  }
+  .panel {
+    width: 100%;
+    max-width: 420px;
+    background: #141414;
+    border: 1px solid #262626;
+    border-radius: 16px;
+    padding: 20px;
+    box-shadow: 0 20px 60px rgba(0,0,0,0.6);
+  }
+  h1 { font-size: 16px; font-weight: 700; margin-bottom: 4px; }
+  .sub { font-size: 11px; color: #888; margin-bottom: 16px; }
+  label { display: block; font-size: 11px; color: #aaa; margin: 12px 0 5px; }
+  input, textarea, select {
+    width: 100%;
+    background: #0a0a0a;
+    border: 1px solid #2a2a2a;
+    border-radius: 8px;
+    padding: 9px 11px;
+    color: #fff;
+    font-size: 12px;
+    outline: none;
+  }
+  textarea { resize: vertical; min-height: 64px; font-family: monospace; }
+  input:focus, textarea:focus, select:focus { border-color: #fff; }
+  .row { display: flex; gap: 8px; margin-top: 12px; }
+  button {
+    flex: 1;
+    background: #fff;
+    color: #000;
+    border: none;
+    border-radius: 8px;
+    padding: 9px 12px;
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: opacity .15s;
+  }
+  button:hover { opacity: .85; }
+  button:disabled { opacity: .35; cursor: not-allowed; }
+  button.ghost {
+    background: #1f1f1f;
+    color: #fff;
+    border: 1px solid #2a2a2a;
+  }
+  .status {
+    margin-top: 14px;
+    font-size: 11px;
+    color: #888;
+    line-height: 1.5;
+    border-top: 1px solid #1f1f1f;
+    padding-top: 12px;
+    white-space: pre-wrap;
+    max-height: 110px;
+    overflow-y: auto;
+    font-family: monospace;
+  }
+  .key-list {
+    margin-top: 10px;
+    max-height: 90px;
+    overflow-y: auto;
+    border: 1px solid #1f1f1f;
+    border-radius: 8px;
+    padding: 6px;
+    font-size: 10px;
+    font-family: monospace;
+    color: #999;
+  }
+  .key-list div {
+    padding: 3px 5px;
+    border-bottom: 1px solid #1a1a1a;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .key-list div:last-child { border-bottom: none; }
+  .dot {
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #333;
+    margin-right: 6px;
+  }
+  .dot.on { background: #4ade80; box-shadow: 0 0 6px #4ade80; }
+  .dot.off { background: #333; }
+</style>
+</head>
+<body>
+<div class="panel">
+  <h1>Quiz Solver</h1>
+  <div class="sub">Gemini key · nhiều key · tự chọn đáp án · 2s/câu</div>
+
+  <label>Gemini API keys (mỗi dòng 1 key)</label>
+  <textarea id="keysInput" placeholder="AIzaSy...&#10;AQ.Ab8..."></textarea>
+  <div class="row">
+    <button class="ghost" id="saveKeys">Lưu keys</button>
+    <button class="ghost" id="clearKeys">Xoá keys</button>
+  </div>
+  <div class="key-list" id="keyList"></div>
+
+  <label>Độ trễ mỗi câu (ms)</label>
+  <input id="delay" type="number" value="2000" min="500" step="100">
+
+  <label>Model</label>
+  <select id="model">
+    <option value="gemini-1.5-flash">gemini-1.5-flash (nhanh)</option>
+    <option value="gemini-1.5-pro">gemini-1.5-pro (chính xác hơn)</option>
+    <option value="gemini-2.0-flash">gemini-2.0-flash</option>
+    <option value="gemini-2.5-flash">gemini-2.5-flash</option>
+  </select>
+
+  <div class="row">
+    <button id="startBtn">Start</button>
+    <button class="ghost" id="stopBtn" disabled>Stop</button>
+  </div>
+
+  <div class="status" id="status">
+    <span class="dot off"></span>Sẵn sàng.
+  </div>
+</div>
+
+<script>
+(() => {
+  "use strict";
+
+  const KEYS_LS = "quiz_solver_keys";
+  const DELAY_LS = "quiz_solver_delay";
+  const MODEL_LS = "quiz_solver_model";
+
+  let running = false;
+  let stopRequested = false;
+  let keyIndex = 0;
+  let stats = { done: 0, correct: 0, failed: 0 };
+
+  const $ = (id) => document.getElementById(id);
+  const keysInput = $("keysInput");
+  const keyList = $("keyList");
+  const delayInput = $("delay");
+  const modelSelect = $("model");
+  const startBtn = $("startBtn");
+  const stopBtn = $("stopBtn");
+  const statusEl = $("status");
+
+  function setStatus(msg, cls = "") {
+    statusEl.innerHTML = `<span class="dot ${cls}"></span>${msg}`;
+  }
+
+  function loadKeys() {
+    try { return JSON.parse(localStorage.getItem(KEYS_LS) || "[]"); }
+    catch { return []; }
+  }
+  function saveKeys(keys) {
+    localStorage.setItem(KEYS_LS, JSON.stringify(keys));
+    renderKeys(keys);
+  }
+  function renderKeys(keys) {
+    keyList.innerHTML = "";
+    if (!keys.length) {
+      keyList.innerHTML = '<div style="color:#555">Chưa có key nào</div>';
+      return;
+    }
+    keys.forEach((k, i) => {
+      const div = document.createElement("div");
+      const masked = k.slice(0, 6) + "..." + k.slice(-4);
+      const span = document.createElement("span");
+      span.textContent = masked;
+      const btn = document.createElement("button");
+      btn.textContent = "x";
+      btn.style.cssText = "background:none;border:none;color:#ef4444;cursor:pointer;font-size:11px;padding:0 4px";
+      btn.onclick = () => { keys.splice(i, 1); saveKeys(keys); };
+      div.appendChild(span);
+      div.appendChild(btn);
+      keyList.appendChild(div);
+    });
+  }
+
+  function initFromStorage() {
+    const keys = loadKeys();
+    if (keys.length) {
+      keysInput.value = keys.join("\n");
+      renderKeys(keys);
+    }
+    const d = localStorage.getItem(DELAY_LS);
+    if (d) delayInput.value = d;
+    const m = localStorage.getItem(MODEL_LS);
+    if (m) modelSelect.value = m;
+  }
+
+  $("saveKeys").onclick = () => {
+    const keys = keysInput.value
+      .split("\n")
+      .map((k) => k.trim())
+      .filter((k) => k.length > 10);
+    if (!keys.length) {
+      setStatus("Không có key hợp lệ", "off");
+      return;
+    }
+    saveKeys(keys);
+    setStatus(`Đã lưu ${keys.length} key`, "on");
+  };
+
+  $("clearKeys").onclick = () => {
+    localStorage.removeItem(KEYS_LS);
+    keysInput.value = "";
+    renderKeys([]);
+    setStatus("Đã xoá hết key", "off");
+  };
+
+  delayInput.onchange = () => localStorage.setItem(DELAY_LS, delayInput.value);
+  modelSelect.onchange = () => localStorage.setItem(MODEL_LS, modelSelect.value);
+
+  function getQuestionElements() {
+    const radios = [...document.querySelectorAll(
+      'input[type="radio"], div[role="radio"], [role="radio"]'
+    )];
+    if (!radios.length) return null;
+    const grouped = new Map();
+    for (const r of radios) {
+      const group = r.closest('div[role="group"], fieldset, section, [role="radiogroup"]')
+        || r.parentElement?.parentElement
+        || document.body;
+      if (!grouped.has(group)) grouped.set(group, []);
+      grouped.get(group).push(r);
+    }
+    let best = null, bestCount = 0;
+    for (const [group, items] of grouped) {
+      if (items.length > bestCount) {
+        bestCount = items.length;
+        best = { group, items };
+      }
+    }
+    return best;
+  }
+
+  function extractQuestion(group, items) {
+    let text = (group.innerText || group.textContent || "").trim();
+    text = text.replace(/\s+/g, " ").slice(0, 1200);
+    const options = items.map((el) => {
+      const label = el.closest("label");
+      const t = (label?.innerText || el.innerText || el.value || "").trim();
+      return t.replace(/\s+/g, " ").slice(0, 300);
+    });
+    return { text, options };
+  }
+
+  const PROMPT_TEMPLATE = (q, opts) => {
+    const letters = ["A", "B", "C", "D", "E", "F"];
+    const list = opts.map((o, i) => `${letters[i]}. ${o}`).join("\n");
+    return `Bạn là chuyên gia giải trắc nghiệm. Đọc kỹ câu hỏi và các lựa chọn, xác định đáp án ĐÚNG NHẤT. Chỉ trả về đúng 1 chữ cái in hoa (A, B, C hoặc D), không giải thích.
+
+Câu hỏi:
+${q}
+
+Lựa chọn:
+${list}
+
+Trả lời:`;
+  };
+
+  async function callGemini(apiKey, model, prompt) {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const body = {
+      contents: [{ parts: [{ text: prompt }] }],
+      generationConfig: { temperature: 0, topK: 1, topP: 0.95, maxOutputTokens: 8 },
+      safetySettings: [
+        "HARM_CATEGORY_HARASSMENT",
+        "HARM_CATEGORY_HATE_SPEECH",
+        "HARM_CATEGORY_SEXUALLY_EXPLICIT",
+        "HARM_CATEGORY_DANGEROUS_CONTENT",
+      ].map((c) => ({ category: c, threshold: "BLOCK_NONE" })),
+    };
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) {
+      const errText = await res.text();
+      throw new Error(`HTTP ${res.status}: ${errText.slice(0, 200)}`);
+    }
+    const data = await res.json();
+    return (data?.candidates?.[0]?.content?.parts?.[0]?.text || "").trim();
+  }
+
+  function parseAnswer(text, optionCount) {
+    const letters = ["A", "B", "C", "D", "E", "F"];
+    const valid = letters.slice(0, optionCount);
+    const cleaned = text.toUpperCase().replace(/[^A-F]/g, "");
+    for (const ch of cleaned) {
+      if (valid.includes(ch)) return ch;
+    }
+    const match = text.match(/[A-F]/i);
+    return match ? match[0].toUpperCase() : "A";
+  }
+
+  async function askWithFallback(question, options) {
+    const keys = loadKeys();
+    if (!keys.length) throw new Error("Chưa có key");
+    const model = modelSelect.value;
+    const prompt = PROMPT_TEMPLATE(question, options);
+    let lastErr = null;
+    for (let attempt = 0; attempt < keys.length; attempt++) {
+      const key = keys[keyIndex % keys.length];
+      keyIndex++;
+      try {
+        const raw = await callGemini(key, model, prompt);
+        return parseAnswer(raw, options.length);
+      } catch (e) {
+        lastErr = e;
+      }
+    }
+    throw lastErr || new Error("Tất cả key đều lỗi");
+  }
+
+  function clickOption(el) {
+    if (!el) return;
+    try {
+      const label = el.closest("label");
+      if (label) label.click();
+      else el.click();
+      el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+    } catch (e) {}
+  }
+
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  let lastQuestionSig = "";
+
+  async function runLoop() {
+    while (!stopRequested) {
+      const found = getQuestionElements();
+      if (!found || !found.items.length) { await sleep(400); continue; }
+      const { group, items } = found;
+      const { text, options } = extractQuestion(group, items);
+      if (!text || options.length < 2) { await sleep(500); continue; }
+      const sig = text + "|" + options.join("|");
+      if (sig === lastQuestionSig) { await sleep(500); continue; }
+      lastQuestionSig = sig;
+
+      setStatus(`Đang giải câu ${stats.done + 1}...`, "on");
+      let answer;
+      try {
+        answer = await askWithFallback(text, options);
+      } catch (e) {
+        stats.failed++;
+        setStatus(`Lỗi key: ${e.message.slice(0, 90)}`, "off");
+        await sleep(1500);
+        continue;
+      }
+
+      const letters = ["A", "B", "C", "D", "E", "F"];
+      const idx = letters.indexOf(answer);
+      if (idx >= 0 && idx < items.length) {
+        clickOption(items[idx]);
+        stats.done++;
+        stats.correct++;
+        setStatus(`Đã chọn ${answer} · Đúng ${stats.correct}/${stats.done} · Lỗi ${stats.failed}`, "on");
+      } else {
+        stats.failed++;
+        setStatus(`Đáp án lạ: ${answer}`, "off");
+      }
+      await sleep(Math.max(500, parseInt(delayInput.value, 10) || 2000));
+    }
+    setStatus(`Đã dừng. Tổng ${stats.done} câu · Lỗi ${stats.failed}`, "off");
+  }
+
+  startBtn.onclick = async () => {
+    if (running) return;
+    const keys = loadKeys();
+    if (!keys.length) { setStatus("Chưa lưu key — nhập key rồi bấm Lưu", "off"); return; }
+    running = true;
+    stopRequested = false;
+    stats = { done: 0, correct: 0, failed: 0 };
+    keyIndex = 0;
+    lastQuestionSig = "";
+    startBtn.disabled = true;
+    stopBtn.disabled = false;
+    setStatus("Bắt đầu...", "on");
+    await runLoop();
+    running = false;
+    startBtn.disabled = false;
+    stopBtn.disabled = true;
+  };
+
+  stopBtn.onclick = () => {
+    stopRequested = true;
+    setStatus("Đang dừng...", "off");
+  };
+
+  initFromStorage();
+  setStatus("Sẵn sàng. Nhập key rồi bấm Lưu, sau đó Start.", "off");
+})();
+</script>
+</body>
+</html>
